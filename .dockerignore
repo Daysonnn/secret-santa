@@ -1,0 +1,12 @@
+# Allow only the runtime code and its four packaged illustrations into the build context.
+**
+!Dockerfile
+!santa_bot/
+santa_bot/**
+!santa_bot/*.py
+!santa_bot/art/
+santa_bot/art/**
+!santa_bot/art/invite.jpg
+!santa_bot/art/letter.jpg
+!santa_bot/art/plan.jpg
+!santa_bot/art/wish.jpg

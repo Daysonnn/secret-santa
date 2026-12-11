@@ -1,0 +1,14 @@
+services:
+  santa:
+    build: .
+    restart: unless-stopped
+    environment:
+      BOT_TOKEN: ${BOT_TOKEN:?set BOT_TOKEN privately in .env}
+    volumes:
+      - santa-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 35s
+volumes:
+  santa-data:
