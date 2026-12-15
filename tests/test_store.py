@@ -1,5 +1,6 @@
 """Public store API, atomicity across clients and invitation/privacy boundary tests."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -74,13 +75,15 @@ class StoreTests(unittest.TestCase):
             self.assertNotEqual(names[uid], gift.display_name)
             self.assertEqual(gift.wish, f"книга {gift.display_name}")
         self.err("game_closed", self.store.join_game, self.token, 90, "Поздно")
-        self.err("game_closed", self.store.set_wish, self.gid, 20, "новое")
+        self.assertTrue(self.store.set_wish(self.gid, 20, "новое"))
+        giver = next(uid for uid, gift in gifts.items() if gift.display_name == names[20])
+        self.assertEqual(self.store.my_gift(self.gid, giver).wish, "новое")
         self.assertEqual(self.store.join_game(self.token, 20, "Лена").state, "drawn")
         self.store.clear_wish(self.gid, 20)
         self.assertEqual(self.store.get_wish(self.gid, 20), "")
         self.store.delete_game(self.gid, 10)
         self.err("not_found", self.store.peek_invite, self.token)
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db:
             for table in ["games", "members", "assignments"]:
                 self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
 
@@ -89,7 +92,7 @@ class StoreTests(unittest.TestCase):
         with patch("santa_bot.store.make_assignments", return_value={10: 20}):
             with self.assertRaises(RuntimeError):
                 self.store.draw_game(self.gid, 10)
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM assignments").fetchone()[0], 0)
         self.assertEqual(self.store.get_game(self.gid, 10).state, "open")
         self.assertTrue(self.store.draw_game(self.gid, 10))
@@ -272,7 +275,7 @@ class StoreTests(unittest.TestCase):
     def test_migrate_private_v2_without_sending_old_assignments(self):
         from santa_bot.store import _SCHEMA
         path = self.db.parent / "old.sqlite3"
-        with sqlite3.connect(path) as old:
+        with closing(sqlite3.connect(path)) as old:
             old.executescript(_SCHEMA)
             old.execute("PRAGMA user_version=2")
             old.execute("""INSERT INTO games(id,title,owner_id,invite_token,state)
@@ -281,11 +284,17 @@ class StoreTests(unittest.TestCase):
                             [(33,"Оля"),(34,"Маша")])
             old.executemany("INSERT INTO assignments(game_id,giver,recipient) VALUES(200,?,?)",
                             [(33,34),(34,33)])
+            old.commit()
         updated = Store(path)
         updated.mark_dm_ready(33)
         self.assertIsNone(updated.claim_delivery(9000))  # never blast historic draws on upgrade
         self.assertEqual((updated.my_gift(200,33).display_name,updated.my_gift(200,33).avoid), ("Маша",""))
         self.assertEqual(updated.get_game(200,33).state, "drawn")
+        updated.set_wish(200, 34, "Чай")
+        notice = updated.claim_delivery(9000)
+        self.assertEqual((notice.user_id, notice.notice.field), (33, "wish"))
+        self.assertTrue(updated.finish_delivery(notice))
+        self.assertIsNone(updated.claim_delivery(9000))
 
 
 if __name__ == "__main__":
