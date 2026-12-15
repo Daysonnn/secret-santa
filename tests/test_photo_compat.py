@@ -4,12 +4,17 @@ import json
 import os
 import tempfile
 import unittest
+from contextlib import closing
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from santa_bot.app import BotApp
+from santa_bot.cards import card
+from santa_bot.store import Store
 from santa_bot.telegram import ApiError, ConfigurationError, TelegramClient
+from tools.demo import Conversation
 
 DUMMY = "7001:" + "a" * 24
 
@@ -59,6 +64,48 @@ class PhotoCompatTests(unittest.TestCase):
 
     def methods(self):
         return [req.full_url.rsplit("/", 1)[-1] for req in self.reqs()]
+
+    def test_draw_letters_and_wishes_stay_in_dm_and_copyable_over_each_wire_format(self):
+        actual_art = card("Письмо", artwork="letter").photo.parent
+        with patch("santa_bot.telegram.ASSET_DIR", actual_art), closing(Store(":memory:")) as st:
+            game = st.create_game(617, "Саша", "Новогодняя игра")
+            for uid, name in ((618, "Лера"), (619, "Максим")):
+                st.join_game(game.invite_token, uid, name)
+                st.set_wish(game.id, uid, "Книга & кофе")
+            st.mark_dm_ready(617)
+            st.draw_game(game.id, 617)
+            app = BotApp(st, self.client, "FixtureSantaBot", clock=lambda: 2_000_000_000)
+            ui = Conversation(app)
+
+            def payload(req):
+                if req.get_header("Content-type").startswith("multipart"):
+                    return {k: v.get_payload(decode=True) for k, v in self.parts(req).items()}
+                return json.loads(req.data)
+
+            routes = [
+                (app.flush_deliveries, [Reply()], ["sendRichMessage"]),
+                (lambda: ui.press(617, "Саша", f"gift:{game.id}"),
+                 [Reply(), Reply(404, "Not Found"), Reply()], ["sendRichMessage", "sendPhoto"]),
+                (lambda: ui.press(617, "Саша", f"gift:{game.id}"),
+                 [Reply(), Reply(404, "Not Found"), Reply(403, "Forbidden: CHAT_SEND_PHOTOS_FORBIDDEN"), Reply()],
+                 ["sendRichMessage", "sendPhoto", "sendMessage"]),
+                (lambda: ui.press(617, "Саша", f"gift_full:{game.id}"),
+                 [Reply(), Reply(404, "Not Found"), Reply()], ["sendRichMessage", "sendMessage"]),
+                (lambda: ui.press(617, "Саша", f"wish:{game.id}"),
+                 [Reply(), Reply()], ["sendRichMessage"]),
+            ]
+            for action, responses, methods in routes:
+                with self.subTest(methods=methods):
+                    self.opener.reset_mock()
+                    self.opener.open.side_effect = responses
+                    action()
+                    requests = [r for r in self.reqs() if not r.full_url.endswith("/answerCallbackQuery")]
+                    self.assertEqual([r.full_url.rsplit("/", 1)[-1] for r in requests], methods)
+                    for req in requests:
+                        body = payload(req)
+                        self.assertIn(body["chat_id"], (617, b"617"))
+                        self.assertNotIn("protect_content", body)
+                        self.assertNotIn("message_id", body)
 
     def test_explicit_classic_one_upload_exact_public_api_contract(self):
         self.client = self.make("classic")

@@ -37,7 +37,9 @@ class PostDrawWishes(unittest.TestCase):
         self.ui.press(101, "Саша", f"confirm:{self.gid}")
         self.ui.press(101, "Саша", self.labels()["Распределить имена"])
         self.app.flush_deliveries()
-        self.assertCountEqual([m["to"] for m in self.io.sent if m["protected"]], self.names)
+        letters = [m for m in self.io.sent if "Кому ты даришь:" in m["text"]]
+        self.assertCountEqual([m["to"] for m in letters], self.names)
+        self.assertTrue(all(not m["protected"] for m in letters))
         self.io.sent.clear()
         # The organizer is neither endpoint in this test, regardless of the random draw.
         pairs = self.pairs()
@@ -51,7 +53,7 @@ class PostDrawWishes(unittest.TestCase):
         self.assertEqual(len(self.io.sent), before+1)
         message = self.io.sent[-1]
         self.assertEqual(message["to"], self.giver)
-        self.assertTrue(message["protected"])
+        self.assertFalse(message["protected"])
         self.assertIn(verb, message["text"])
         self.assertIn(label, message["text"])
         self.assertIn("Зима &lt;2026&gt;", message["rich_html"])
@@ -69,7 +71,7 @@ class PostDrawWishes(unittest.TestCase):
         self.ui.press(uid, name, self.labels()["Добавить пожелания"])
         self.ui.press(uid, name, self.labels()["Хочу получить"])
         self.ui.send(uid, name, "Кофе в зёрнах")
-        self.assertTrue(self.io.sent[-1]["protected"])
+        self.assertFalse(self.io.sent[-1]["protected"])
         self.assertTrue(all(m["to"] == uid for m in self.io.sent))
         self.assertNotIn("Кофе", str(self.flush_one("добавил")))
         button = self.labels()["Открыть письмо"]
@@ -84,7 +86,7 @@ class PostDrawWishes(unittest.TestCase):
         self.ui.send(uid, name, "Редкая <книга>")
         self.assertNotIn("Редкая", str(self.flush_one("изменил")))
         self.ui.press(self.giver, self.names[self.giver], button)
-        self.assertTrue(self.io.sent[-1]["protected"])
+        self.assertFalse(self.io.sent[-1]["protected"])
         self.assertIn("Редкая &lt;книга&gt;", self.io.sent[-1]["rich_html"])
         self.assertNotIn("Кофе", self.io.sent[-1]["text"])
         self.ui.press(101, "Саша", f"members:{self.gid}:0")

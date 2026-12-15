@@ -118,13 +118,13 @@ class BotApp:
             self._private_seen[uid] = True
 
     def show(self, chat: int, content: Card, keyboard: list[list[dict]] | None = None,
-             *, protect: bool = False, once: bool = False, edit: bool = False):
-        if (protect or once) and not valid_id(chat):
+             *, private: bool = False, once: bool = False, edit: bool = False):
+        if (private or once) and not valid_id(chat):
             raise ValueError("Для личной карточки нужен личный чат.")
-        # Never turn an ordinary existing message into a private result:
-        # Telegram cannot add protect_content to a message while editing.
+        # Send sensitive cards fresh, never edit an existing navigation card.
+        # Private routing is independent of Telegram's copy/forward restriction.
         photo = content.photo if content.photo and content.photo.is_file() else None
-        if edit and not photo and not protect and not once and self._menu_anchor and self._menu_anchor[0] == chat:
+        if edit and not photo and not private and not once and self._menu_anchor and self._menu_anchor[0] == chat:
             editor = getattr(self.transport, "edit_rich", None)
             if editor:
                 try:
@@ -139,12 +139,12 @@ class BotApp:
             artwork = {"photo": photo} if photo else {}
             if photo and content.short_caption:
                 artwork.update(short_caption=content.short_caption, short_keyboard=content.short_keyboard)
-            return rich(chat, content.plain, content.html, keyboard, protect=protect, once=once, **artwork)
+            return rich(chat, content.plain, content.html, keyboard, once=once, **artwork)
         if chat < 0:
             return self.transport.send_group(chat, content.plain, keyboard)
         if once:
-            return self.transport.send_once(chat, content.plain, keyboard, protect=protect)
-        return self.transport.send(chat, content.plain, keyboard, protect=protect)
+            return self.transport.send_once(chat, content.plain, keyboard, protect=False)
+        return self.transport.send(chat, content.plain, keyboard)
 
     def tick(self) -> None:
         self.store.run_due_draws(int(self.clock()))
@@ -182,7 +182,7 @@ class BotApp:
                     label = "Хочу получить" if notice.field == "wish" else "Лучше не дарить"
                     content = card(title, lead=game.title, note=f"Раздел «{label}»")
                     keyboard = [[button("Открыть письмо", f"gift_full:{gid}", style="primary")]]
-                self.show(uid, content, keyboard, protect=True, once=True)
+                self.show(uid, content, keyboard, once=True)
             except StoreError:
                 self.store.finish_delivery(delivery, outcome="permanent")
             except ApiError as exc:
@@ -264,7 +264,7 @@ class BotApp:
         }
         if stage in samples:
             self.show(uid, samples[stage], [[button("К тестовым экранам", "preview")]],
-                      protect=stage in {"wish", "letter"})
+                      private=stage in {"wish", "letter"})
         else:
             self.show(uid, card("Проверка оформления", lead="Все данные вымышлены. Игра и жеребьёвка не запускаются."),
                       [[button("Приглашение", "preview:invite"), button("Организатор", "preview:plan")],
@@ -497,7 +497,7 @@ class BotApp:
 
     def result(self, uid: int, game_id: int, *, illustrated: bool = True) -> None:
         content, keyboard = self.gift_card(uid, game_id, illustrated=illustrated)
-        self.show(uid, content, keyboard, protect=True)
+        self.show(uid, content, keyboard, private=True)
 
     def valid_group(self, chat) -> bool:
         cid = chat.get("id") if isinstance(chat, dict) else None
@@ -1087,7 +1087,7 @@ class BotApp:
                 "Текст увидит только тот, кто дарит тебе. Организатор увидит только статус заполнения.")
         self.show(uid, card("📝 Твои пожелания", lead=status or ("Оба поля необязательны." if not sections else ""),
                            artwork="wish" if artwork else "", sections=sections, note=note),
-                  keys, protect=True)
+                  keys, private=True)
 
     def confirm_draw(self, uid: int, gid: int, *, changed: bool = False) -> None:
         people = self.store.list_members(gid, uid)

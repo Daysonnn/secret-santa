@@ -27,7 +27,7 @@ class CardTests(unittest.TestCase):
         self.assertIn("&lt;b&gt;без тегов&lt;/b&gt;<br>Блок", r.html)
         self.assertIn("<b>без тегов</b>", r.plain)
 
-    def test_navigation_edits_but_protected_message_is_always_sent(self):
+    def test_navigation_edits_but_copyable_private_letter_is_always_sent_fresh(self):
         with tempfile.TemporaryDirectory() as d:
             store = Store(Path(d) / "santa.sqlite")
             tg = RichCapture()
@@ -36,9 +36,9 @@ class CardTests(unittest.TestCase):
             store.join_game(game.invite_token, 102, "Лера")
             store.join_game(game.invite_token, 103, "Максим")
             store.draw_game(game.id, 101)
-            def callback(data, group=False, protected=False):
+            def callback(data, group=False, protected=False, other_chat=False):
                 app.handle({"callback_query": {"id": "test", "data": data, "from": {"id": 101},
-                           "message": {"chat": {"id": -123 if group else 101,
+                           "message": {"chat": {"id": -123 if group else 102 if other_chat else 101,
                                                 "type": "group" if group else "private"},
                                        "message_id": 321, "has_protected_content": protected}}})
             callback(f"g:{game.id}")
@@ -46,13 +46,18 @@ class CardTests(unittest.TestCase):
             self.assertEqual(tg.edits[0][:2], (101, 321))
             self.assertIn("<h3>", tg.edits[0][3])
             callback(f"gift:{game.id}", group=True)
+            callback(f"gift_full:{game.id}", other_chat=True)
             self.assertEqual(tg.sent, [])
-            callback(f"gift:{game.id}")
-            self.assertTrue(tg.sent[-1]["protected"])
+            callback(f"gift:{game.id}", protected=True)
+            self.assertFalse(tg.sent[-1]["protected"])
             self.assertEqual(tg.sent[-1]["to"], 101)
             self.assertIn("<h3>✉️ Кому ты даришь:", tg.sent[-1]["rich_html"])
             callback(f"g:{game.id}", protected=True)
             self.assertEqual(len(tg.edits), 1)
+            with self.assertRaises(ValueError):
+                app.show(-123, card("Личная карточка"), private=True)
+            with self.assertRaises(ValueError):
+                app.show(-123, card("Личная очередь"), once=True)
             store.close()
 
     def test_artwork_is_only_on_intended_rendered_screens(self):
@@ -99,7 +104,7 @@ class CardTests(unittest.TestCase):
             self.assertFalse(tg.sent)
             ui.send(101, "Саша", "/preview")
             ui.press(101, "Саша", "preview:letter")
-            self.assertTrue(tg.sent[-1]["protected"])
+            self.assertFalse(tg.sent[-1]["protected"])
             self.assertEqual(tg.sent[-1]["photo"], "letter")
             self.assertIn("Вымышленный результат", tg.sent[-1]["text"])
             self.assertEqual(store.list_games(101), [])

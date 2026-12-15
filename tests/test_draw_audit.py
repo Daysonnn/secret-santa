@@ -106,6 +106,7 @@ class DrawAuditTests(unittest.TestCase):
             for first, second in excluded:
                 self.assertNotEqual(recipients[first], people[second])
                 self.assertNotEqual(recipients[second], people[first])
-            letters = [m for m in io.sent if m.get("protected") and "Кому ты даришь:" in m["text"]]
+            letters = [m for m in io.sent if "Кому ты даришь:" in m["text"]]
+            self.assertTrue(all(not m["protected"] for m in letters))
             self.assertEqual(len(letters), len(ids))
             self.assertEqual({m["to"] for m in letters}, set(ids))

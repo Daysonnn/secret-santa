@@ -134,7 +134,7 @@ def run():
         ui.press(101, "Саша", draw)
         app.flush_deliveries()
         app.flush_deliveries()
-        private_messages = [m for m in io.sent if m["protected"] and "Кому ты даришь:" in m["text"]]
+        private_messages = [m for m in io.sent if m["to"] > 0 and "Кому ты даришь:" in m["text"]]
         assert len(private_messages) == 4 and len({m["to"] for m in private_messages}) == 4
         recipient = {"slug": "recipient", **next(m for m in private_messages if m["to"] == 102)}
         assert "4 участника" in organizer["text"]

@@ -43,7 +43,7 @@ class AppAuditTests(unittest.TestCase):
         game = self.store.create_game(101, 'Саша', 'Дома')
         self.ui.press(101, 'Саша', f'wish_edit:{game.id}')
         self.ui.press(101, 'Саша', f'wish:{game.id}')
-        self.assertTrue(self.tg.sent[-1]['protected'])
+        self.assertFalse(self.tg.sent[-1]['protected'])
         self.assertNotIn(101, self.app.pending)
 
     def test_each_destructive_prompt_has_its_own_scoped_confirmation(self):

@@ -39,7 +39,7 @@ class AppTest(unittest.TestCase):
         self.ui.press(105, "Олег", "j:" + game.invite_token)
         self.assertEqual(self.store.list_games(105)[0].id, game.id)
 
-    def test_timed_draw_queues_protected_messages_and_keeps_failed_one_accessible(self):
+    def test_timed_draw_queues_copyable_private_letters_and_keeps_failed_one_accessible(self):
         self.ui.send(101, "Саша", "/santa", group=True)
         game = self.store.list_games(101)[0]
         self.ui.press(101, "Саша", f"publish:{game.id}")
@@ -48,6 +48,8 @@ class AppTest(unittest.TestCase):
             self.ui.press(uid, name, "j:" + game.invite_token)
         due = self.now + 180
         self.store.set_draw_at(game.id, 101, due)
+        # Also cover a text-only transport, whose send_once default protects content.
+        self.io.send_rich = None
         original_send = self.io.send_once
         attempts = []
         def send(uid, text, keyboard=None, *, protect=True):
@@ -66,11 +68,12 @@ class AppTest(unittest.TestCase):
         for _ in range(3):
             self.app.flush_deliveries()
         self.assertCountEqual(attempts, [101, 102, 103, 104])
-        protected = [m for m in self.io.sent if m["protected"]]
-        self.assertEqual(len(protected), 3)
+        letters = [m for m in self.io.sent if "Кому ты даришь:" in m["text"]]
+        self.assertCountEqual([m["to"] for m in letters], [101, 102, 103])
+        self.assertTrue(all(not m["protected"] for m in letters))
         self.ui.press(104, "Соня", f"gift:{game.id}")
         self.assertEqual(self.io.sent[-1]["to"], 104)
-        self.assertTrue(self.io.sent[-1]["protected"])
+        self.assertFalse(self.io.sent[-1]["protected"])
         self.assertNotIn("Кому ты даришь", self.io.sent[0]["text"])
 
     def test_navigation_cancels_pending_wish_in_other_game(self):

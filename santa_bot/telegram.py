@@ -549,8 +549,8 @@ class TelegramClient:
                   keyboard: list | None = None) -> dict:
         """Replace an existing navigation card, never send a new one on edit failure.
 
-        Edits cannot add protect_content to an existing message. Private reveals
-        belong in separately sent, protected messages, not in this method.
+        Private reveals belong in separately sent messages, not in this method.
+        Editing a message does not change its original copying restrictions.
         """
         if type(message_id) is not int or message_id <= 0:
             raise ValueError("Некорректный ID сообщения.")

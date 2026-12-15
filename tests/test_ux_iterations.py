@@ -27,18 +27,18 @@ class UXJourneyTests(unittest.TestCase):
     def labels(self):
         return {b["text"]: b.get("callback_data") for row in self.tg.sent[-1]["keyboard"] for b in row}
 
-    def test_wish_save_cancel_and_back_return_to_same_protected_card(self):
+    def test_wish_save_cancel_and_back_return_to_copyable_private_card(self):
         gid = self.gid
         self.ui.press(102, "Лера", f"wish_edit:{gid}")
         self.assertIn("Назад к пожеланиям", self.labels())
         self.ui.send(102, "Лера", "Чай")
-        self.assertTrue(self.tg.sent[-1]["protected"])
+        self.assertFalse(self.tg.sent[-1]["protected"])
         self.assertIn("Чай", self.tg.sent[-1]["text"])
         self.assertNotIn("photo", self.tg.sent[-1])
         self.ui.press(102, "Лера", self.labels()["Лучше не дарить"])
         self.ui.send(102, "Лера", "/cancel")
         self.assertIn("Без изменений", self.tg.sent[-1]["text"])
-        self.assertTrue(self.tg.sent[-1]["protected"])
+        self.assertFalse(self.tg.sent[-1]["protected"])
         self.ui.press(102, "Лера", self.labels()["Лучше не дарить"])
         self.ui.press(102, "Лера", self.labels()["Назад к пожеланиям"])
         self.ui.send(102, "Лера", "Не сохранять после выхода")
@@ -110,14 +110,14 @@ class UXJourneyTests(unittest.TestCase):
         self.assertEqual(len(self.store.list_exclusions(gid, 101)), 20)
         self.assertIn("Пары 13–20 из 20", self.tg.sent[-1]["text"])
 
-    def test_mygift_goes_to_waiting_game_then_directly_to_protected_result(self):
+    def test_mygift_goes_to_waiting_game_then_directly_to_copyable_private_result(self):
         gid = self.gid
         self.ui.send(102, "Лера", "/mygift")
         self.assertIn("Имена ещё не распределены", self.tg.sent[-1]["text"])
         self.assertEqual(self.labels(), {"К игре": f"g:{gid}"})
         self.store.draw_game(gid, 101)
         self.ui.send(102, "Лера", "/mygift")
-        self.assertTrue(self.tg.sent[-1]["protected"])
+        self.assertFalse(self.tg.sent[-1]["protected"])
         self.assertIn("Кому ты даришь:", self.tg.sent[-1]["text"])
         self.assertEqual(self.tg.sent[-1]["to"], 102)
 

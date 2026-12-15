@@ -43,7 +43,7 @@ class DesignIterations(unittest.TestCase):
         self.ui.press(101, "Саша", f"wish:{gid}")
         self.assertIn("необязательны", self.card()["text"])
         self.assertNotIn("Не указано", self.card()["text"])
-        self.assertTrue(self.card()["protected"])
+        self.assertFalse(self.card()["protected"])
         self.store.set_wish(gid, 101, "<чай> & кофе")
         self.ui.press(101, "Саша", f"wish:{gid}")
         self.assertIn("&lt;чай&gt; &amp; кофе", self.card()["rich_html"])
