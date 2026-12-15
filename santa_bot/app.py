@@ -414,12 +414,13 @@ class BotApp:
                 self.store.retry_owner_card_refresh(game_id, int(self.clock()) + max(30, exc.retry_after or 0))
 
     def roster(self, uid: int, game_id: int) -> tuple[str, str]:
-        names = [m.display_name for m in self.store.list_members(game_id, uid)]
-        preview = names[:8]
-        body = "\n".join(f"{n}. {clean(name)[:45]}" for n, name in enumerate(preview, 1))
-        if len(names) > len(preview):
-            body += f"\nЕщё {len(names) - len(preview)} · полный список в параметрах игры."
-        return f"Участники · {len(names)}", body
+        people = self.store.list_wish_statuses(game_id, uid)
+        preview = people[:8]
+        body = "\n".join(f"{'✅' if filled else '◻️'} {clean(name)[:45]}" for name, filled in preview)
+        body += "\n\n✅ Заполнено · ◻️ Пока нет"
+        if len(people) > len(preview):
+            body += f"\nЕщё {len(people) - len(preview)} · полный список в параметрах игры."
+        return f"Участники · {len(people)} · Пожелания {sum(filled for _, filled in people)}/{len(people)}", body
 
     def group_invite(self, game, host: str, *, closed: bool = False):
         title = game["title"]
@@ -921,16 +922,18 @@ class BotApp:
                                 note="Перешли только тем, кого хочешь пригласить."),
                       [[{"text": "Скопировать ссылку", "copy_text": {"text": url}, "style": "primary"}]] + back)
         elif action == "members":
-            people = self.store.list_members(gid, uid)
-            start = int(parts[2])
-            shown = people[start:start + PAGE] if start < len(people) else people[:PAGE]
+            people = self.store.list_wish_statuses(gid, uid)
+            start = min(int(parts[2]), max(0, (len(people) - 1) // PAGE * PAGE))
+            shown = people[start:start + PAGE]
             nav = []
             if start:
                 nav.append(button("Назад", f"members:{gid}:{max(0, start - PAGE)}"))
             if start + PAGE < len(people):
                 nav.append(button("Дальше", f"members:{gid}:{start + PAGE}"))
-            names = "\n".join(f"{i}. {m.display_name}" for i, m in enumerate(shown, start + 1))
-            self.show(uid, card("Участники", lead=f"В игре: {len(people)}", lines=(names,)),
+            names = "\n".join(f"{'✅' if filled else '◻️'} {clean(name)}" for name, filled in shown)
+            self.show(uid, card("Участники",
+                                lead=f"Пожелания заполнили: {sum(filled for _, filled in people)} из {len(people)}",
+                                lines=(names,), note="✅ Заполнено · ◻️ Пока нет"),
                       ([nav] if nav else []) + back, edit=True)
         elif action == "confirm":
             if g.state == "drawn":
@@ -1074,7 +1077,8 @@ class BotApp:
         sections = tuple((label, value) for label, value in (("Хочу получить", old), ("Лучше не дарить", avoid)) if value)
         self.show(uid, card("📝 Твои пожелания", lead=status or ("Оба поля необязательны." if not sections and g.state == "open" else ""),
                            artwork="wish" if artwork else "", sections=sections,
-                           note="В боте их увидит тот, кто дарит тебе." if sections or g.state == "open" else "Ты не оставил пожеланий."),
+                           note=("Текст увидит только тот, кто дарит тебе. Организатор увидит только статус заполнения."
+                                 if sections or g.state == "open" else "Ты не оставил пожеланий.")),
                   keys, protect=True)
 
     def confirm_draw(self, uid: int, gid: int, *, changed: bool = False) -> None:
@@ -1116,7 +1120,7 @@ class BotApp:
         if g.state == "open":
             keyboard.extend([[button("Бюджет", f"budget:{gid}"), button("Дата вручения", f"handoff:{gid}")],
                              [button("Исключения", f"exclude:{gid}")]])
-        if g.member_count > 8:
+        if g.member_count > 8 or g.state == "drawn":
             keyboard.append([button("Полный список", f"members:{gid}:0")])
         keyboard.append([button("К игре", f"g:{gid}"), button("Удалить игру", f"delete_ask:{gid}")])
         self.show(uid, card("Параметры игры",
