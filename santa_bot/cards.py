@@ -48,7 +48,7 @@ def classic_caption(value: str) -> str:
 def card(title: str, *, lead: str = "", lines: tuple[str, ...] = (),
          note: str = "", sample: str = "", sections: tuple[tuple[str, str], ...] = (),
          ticket: str = "", bullets: tuple[str, ...] = (),
-         help: tuple[str, str] | None = None, artwork: str = "",
+         help: tuple[str, str] | None = None, checklist: tuple[tuple[str, bool], ...] = (), artwork: str = "",
          divide: bool = False, short_caption: str | None = None,
          short_keyboard: list[list[dict]] | None = None,
          moments: tuple[tuple[str, int, str], ...] = ()) -> Card:
@@ -87,7 +87,25 @@ def card(title: str, *, lead: str = "", lines: tuple[str, ...] = (),
     if note:
         plain.append(note)
         rich.append(f"<p><i>{_html(note)}</i></p>")
-    if help:
+    if checklist:
+        items = "".join(
+            f'<li><input type="checkbox"{" checked" if done else ""}>{_html(label)}</li>'
+            for label, done in checklist)
+        task_list = "<ul>" + items + "</ul>"
+        fallback = []
+        for state, title_text in ((True, "Заполнили"), (False, "Пока нет")):
+            names = ", ".join(label for label, done in checklist if done == state)
+            if names:
+                fallback.append(f"{title_text}: {names}")
+        if help:
+            label, footer = help
+            plain.append("\n".join(filter(None, (label, *fallback, footer))))
+            extra = f"<p>{_html(footer)}</p>" if footer else ""
+            rich.append(f"<details><summary>{_html(label)}</summary>{task_list}{extra}</details>")
+        else:
+            plain.append("\n".join(fallback))
+            rich.append(task_list)
+    elif help:
         label, body = help
         plain.append(f"{label}\n{body}")
         rich.append(f"<details><summary>{_html(label)}</summary><p>{_html(body)}</p></details>")
