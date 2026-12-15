@@ -550,6 +550,14 @@ class Store(SettingsMixin):
                               (game_id,))
             return [Member(**dict(row)) for row in rows]
 
+    def list_wish_statuses(self, game_id: int, owner_id: int) -> list[tuple[str, bool]]:
+        """Organizer-only roster; never return wishes or assignment details."""
+        with self._transaction() as db:
+            self._owner(self._game(db, game_id, owner_id), owner_id)
+            rows = db.execute("""SELECT display_name, (wish <> '' OR avoid <> '') AS filled
+                              FROM members WHERE game_id=? ORDER BY rowid""", (game_id,))
+            return [(row["display_name"], bool(row["filled"])) for row in rows]
+
     def _get_note(self, game_id: int, user_id: int, column: str) -> str:
         if column not in ("wish", "avoid"):
             raise ValueError("Invalid note column")
@@ -566,8 +574,14 @@ class Store(SettingsMixin):
             game = self._game(db, game_id, user_id)
             if game.state != "open" and value:
                 raise StoreError("game_closed")
+            previous, other = db.execute(
+                f"SELECT {column}, {'avoid' if column == 'wish' else 'wish'} FROM members "
+                "WHERE game_id=? AND user_id=?", (game_id, user_id)).fetchone()
             db.execute(f"UPDATE members SET {column}=? WHERE game_id=? AND user_id=?",
                        (value, game_id, user_id))
+            if game.state == "open" and game.group_id is not None and bool(previous or other) != bool(value or other):
+                db.execute("""INSERT OR IGNORE INTO owner_card_refresh
+                           SELECT game_id,0 FROM owner_cards WHERE game_id=?""", (game_id,))
 
     def get_preferences(self, game_id: int, user_id: int) -> tuple[str, str]:
         """Read both personal fields from the caller's own membership row."""
