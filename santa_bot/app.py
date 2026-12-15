@@ -169,7 +169,19 @@ class BotApp:
             started = self.monotonic()
             try:
                 uid, gid = delivery.user_id, delivery.game_id
-                content, keyboard = self.gift_card(uid, gid)
+                notice = delivery.notice
+                if notice is None:
+                    content, keyboard = self.gift_card(uid, gid)
+                else:
+                    # No name or wish in the notification preview. The private
+                    # button rechecks membership and reads the current letter.
+                    game = self.store.get_game(gid, uid)
+                    title = ("Получатель удалил пожелание" if not notice.filled else
+                             "Получатель изменил пожелание" if notice.was_filled else
+                             "Получатель добавил пожелание")
+                    label = "Хочу получить" if notice.field == "wish" else "Лучше не дарить"
+                    content = card(title, lead=game.title, note=f"Раздел «{label}»")
+                    keyboard = [[button("Открыть письмо", f"gift_full:{gid}", style="primary")]]
                 self.show(uid, content, keyboard, protect=True, once=True)
             except StoreError:
                 self.store.finish_delivery(delivery, outcome="permanent")
@@ -265,7 +277,9 @@ class BotApp:
                            "В интерфейсе результат видит только даритель, а организатор видит состав. "
                            "Это не секретный чат: данные хранятся в базе оператора. "
                            "Перед отправкой пожеланий не указывай адрес, телефон или другие личные данные.\n\n"
-                           "Пожелание можно удалить в игре. До розыгрыша можно выйти; организатор может удалить всю игру. "
+                           "После жеребьёвки можно добавить, изменить или удалить пожелания. "
+                           "Уведомление об этом получит только твой Санта. "
+                           "До розыгрыша можно выйти; организатор может удалить всю игру. "
                            "Удаление данных в боте не удаляет уже доставленные сообщения в Telegram.",
                            [[button("Мои игры", "games:0")]])
 
@@ -363,12 +377,10 @@ class BotApp:
             keyboard.append([button("Параметры", f"rules:{g.id}")])
             if getattr(g, "draw_at", None):
                 keyboard.append([button("Снять расписание", f"unschedule:{g.id}")])
-        else:
+        if drawn or not owner:
             has_wishes = any(self.store.get_preferences(g.id, uid))
             keyboard.append([button("Мои пожелания" if has_wishes else "Добавить пожелания",
-                                    f"wish:{g.id}", style="primary")])
-        if drawn:
-            keyboard.append([button("Мои пожелания", f"wish:{g.id}")])
+                                    f"wish:{g.id}", style=None if drawn else "primary")])
         if owner:
             if drawn:
                 keyboard.append([button("Параметры", f"rules:{g.id}"), button("Мои игры", "games:0")])
@@ -810,9 +822,10 @@ class BotApp:
             if len(text) > 500:
                 self.transport.send(uid, "Поле должно быть не длиннее 500 символов.")
                 return
-            (self.store.set_wish if mode == "wish" else self.store.set_avoid)(gid, uid, text)
+            save = self.store.set_wish if mode == "wish" else self.store.set_avoid
+            changed = save(gid, uid, text)
             self.pending.pop(uid, None)
-            self.wishes(uid, gid, artwork=False, status="Сохранено.")
+            self.wishes(uid, gid, artwork=False, status="Сохранено." if changed else "Без изменений.")
         elif mode in ("budget", "handoff"):
             value = "" if text == "-" else clean(text)
             if mode == "budget" and len(value) > 80:
@@ -973,9 +986,6 @@ class BotApp:
         elif action in ("wish", "wishback"):
             self.wishes(uid, gid, artwork=(action == "wish"))
         elif action in ("wish_edit", "avoid_edit"):
-            if g.state != "open":
-                self.transport.send(uid, "После жеребьёвки пожелания нельзя изменить, но их можно удалить.", back)
-                return
             avoid = action == "avoid_edit"
             self._expect(uid, "avoid" if avoid else "wish", gid)
             value = (self.store.get_avoid if avoid else self.store.get_wish)(gid, uid)
@@ -995,8 +1005,9 @@ class BotApp:
                 keys.append([button("Удалить «не хочу»", f"avoid_clear:{gid}")])
             self.transport.send(uid, "Какое поле удалить?", keys + [[button("Назад к пожеланиям", f"wishback:{gid}")]])
         elif action in ("wish_clear", "avoid_clear"):
-            (self.store.clear_wish if action == "wish_clear" else self.store.clear_avoid)(gid, uid)
-            self.wishes(uid, gid, artwork=False, status="Поле очищено.")
+            clear = self.store.clear_wish if action == "wish_clear" else self.store.clear_avoid
+            changed = clear(gid, uid)
+            self.wishes(uid, gid, artwork=False, status="Поле очищено." if changed else "Без изменений.")
         elif action == "rules":
             self.rules(uid, gid)
         elif action in ("budget", "handoff"):
@@ -1066,17 +1077,16 @@ class BotApp:
     def wishes(self, uid: int, gid: int, *, artwork: bool, status: str = "") -> None:
         g = self.store.get_game(gid, uid)
         old, avoid = self.store.get_preferences(gid, uid)
-        keys = []
-        if g.state == "open":
-            keys.append([button("Хочу получить", f"wish_edit:{gid}"), button("Лучше не дарить", f"avoid_edit:{gid}")])
-        elif old or avoid:
+        keys = [[button("Хочу получить", f"wish_edit:{gid}"), button("Лучше не дарить", f"avoid_edit:{gid}")]]
+        if g.state == "drawn" and (old or avoid):
             keys.append([button("Удалить пожелание", f"wish_privacy:{gid}")])
         keys.append([button("К игре", f"g:{gid}")])
         sections = tuple((label, value) for label, value in (("Хочу получить", old), ("Лучше не дарить", avoid)) if value)
-        self.show(uid, card("📝 Твои пожелания", lead=status or ("Оба поля необязательны." if not sections and g.state == "open" else ""),
-                           artwork="wish" if artwork else "", sections=sections,
-                           note=("Текст увидит только тот, кто дарит тебе. Организатор увидит только статус заполнения."
-                                 if sections or g.state == "open" else "Ты не оставил пожеланий.")),
+        note = ("Твой Санта получит уведомление об изменениях в личку. Организатор видит только статус заполнения."
+                if g.state == "drawn" else
+                "Текст увидит только тот, кто дарит тебе. Организатор увидит только статус заполнения.")
+        self.show(uid, card("📝 Твои пожелания", lead=status or ("Оба поля необязательны." if not sections else ""),
+                           artwork="wish" if artwork else "", sections=sections, note=note),
                   keys, protect=True)
 
     def confirm_draw(self, uid: int, gid: int, *, changed: bool = False) -> None:

@@ -23,6 +23,7 @@ MAX_NAME = 128
 MAX_WISH = 500
 DELIVERY_ATTEMPTS = 5
 LEASE_SECONDS = 120
+_DISCARD_NOTICE = f"attempt>={DELIVERY_ATTEMPTS} OR (was_filled=0 AND filled=0)"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS games (
@@ -118,11 +119,20 @@ class Gift:
 
 
 @dataclass(frozen=True)
+class WishNotice:
+    field: str
+    was_filled: bool
+    filled: bool
+    revision: int
+
+
+@dataclass(frozen=True)
 class Delivery:
     game_id: int
     user_id: int
     claim_token: str = field(repr=False)
     attempt: int
+    notice: WishNotice | None = None
 
 
 def _identifier(value: int, *, zero: bool = False) -> int:
@@ -194,6 +204,20 @@ class Store(SettingsMixin):
                     db.execute("""ALTER TABLE games ADD COLUMN publication TEXT NOT NULL DEFAULT 'live'
                                   CHECK(publication IN ('draft','publishing','live'))""")
                     db.execute("PRAGMA user_version=5")
+                # Additive on v5: leave the original result outbox and old draws untouched.
+                db.execute("""CREATE TABLE IF NOT EXISTS wish_notices (
+                    game_id INTEGER NOT NULL, giver INTEGER NOT NULL CHECK(giver>0),
+                    field TEXT NOT NULL CHECK(field IN ('wish','avoid')),
+                    was_filled INTEGER NOT NULL, filled INTEGER NOT NULL,
+                    revision INTEGER NOT NULL DEFAULT 1, attempt INTEGER NOT NULL DEFAULT 0,
+                    next_at INTEGER NOT NULL DEFAULT 0, token TEXT,
+                    PRIMARY KEY (game_id,giver,field),
+                    FOREIGN KEY (game_id,giver) REFERENCES assignments(game_id,giver) ON DELETE CASCADE
+                )""")
+                db.execute("""CREATE INDEX IF NOT EXISTS wish_notices_due
+                              ON wish_notices(next_at,game_id,giver,field)""")
+                db.execute(f"""CREATE INDEX IF NOT EXISTS wish_notices_discard
+                               ON wish_notices(next_at) WHERE {_DISCARD_NOTICE}""")
                 db.execute("""CREATE TABLE IF NOT EXISTS group_posts (
                     game_id INTEGER PRIMARY KEY REFERENCES games(id) ON DELETE CASCADE,
                     message_id INTEGER NOT NULL CHECK(message_id > 0),
@@ -566,22 +590,33 @@ class Store(SettingsMixin):
             return db.execute(f"SELECT {column} FROM members WHERE game_id=? AND user_id=?",
                               (game_id, user_id)).fetchone()[0]
 
-    def _set_note(self, game_id: int, user_id: int, column: str, value: str) -> None:
+    def _set_note(self, game_id: int, user_id: int, column: str, value: str) -> bool:
         if column not in ("wish", "avoid"):
             raise ValueError("Invalid note column")
         value = _text(value, MAX_WISH, multiline=True)
         with self._transaction(write=True) as db:
             game = self._game(db, game_id, user_id)
-            if game.state != "open" and value:
-                raise StoreError("game_closed")
             previous, other = db.execute(
                 f"SELECT {column}, {'avoid' if column == 'wish' else 'wish'} FROM members "
                 "WHERE game_id=? AND user_id=?", (game_id, user_id)).fetchone()
+            if value == previous:
+                return False
             db.execute(f"UPDATE members SET {column}=? WHERE game_id=? AND user_id=?",
                        (value, game_id, user_id))
-            if game.state == "open" and game.group_id is not None and bool(previous or other) != bool(value or other):
+            if game.state == "drawn":
+                # Resolve the giver in this transaction, never from a callback. Coalesce
+                # edits without copying text, resetting a lease or bypassing retry_after.
+                queued = db.execute("""INSERT INTO wish_notices(game_id,giver,field,was_filled,filled)
+                    SELECT game_id,giver,?,?,? FROM assignments WHERE game_id=? AND recipient=?
+                    ON CONFLICT(game_id,giver,field) DO UPDATE SET
+                        filled=excluded.filled,revision=revision+1,attempt=0""",
+                    (column, bool(previous), bool(value), game_id, user_id))
+                if not queued.rowcount:
+                    raise StoreError("not_found")
+            elif game.group_id is not None and bool(previous or other) != bool(value or other):
                 db.execute("""INSERT OR IGNORE INTO owner_card_refresh
                            SELECT game_id,0 FROM owner_cards WHERE game_id=?""", (game_id,))
+            return True
 
     def get_preferences(self, game_id: int, user_id: int) -> tuple[str, str]:
         """Read both personal fields from the caller's own membership row."""
@@ -598,17 +633,17 @@ class Store(SettingsMixin):
     def get_avoid(self, game_id: int, user_id: int) -> str:
         return self._get_note(game_id, user_id, "avoid")
 
-    def set_wish(self, game_id: int, user_id: int, wish: str) -> None:
-        self._set_note(game_id, user_id, "wish", wish)
+    def set_wish(self, game_id: int, user_id: int, wish: str) -> bool:
+        return self._set_note(game_id, user_id, "wish", wish)
 
-    def set_avoid(self, game_id: int, user_id: int, avoid: str) -> None:
-        self._set_note(game_id, user_id, "avoid", avoid)
+    def set_avoid(self, game_id: int, user_id: int, avoid: str) -> bool:
+        return self._set_note(game_id, user_id, "avoid", avoid)
 
-    def clear_wish(self, game_id: int, user_id: int) -> None:
-        self.set_wish(game_id, user_id, "")
+    def clear_wish(self, game_id: int, user_id: int) -> bool:
+        return self.set_wish(game_id, user_id, "")
 
-    def clear_avoid(self, game_id: int, user_id: int) -> None:
-        self.set_avoid(game_id, user_id, "")
+    def clear_avoid(self, game_id: int, user_id: int) -> bool:
+        return self.set_avoid(game_id, user_id, "")
 
     def _commit_draw(self, db: sqlite3.Connection, game_id: int) -> bool:
         members = [r[0] for r in db.execute("SELECT user_id FROM members WHERE game_id=?", (game_id,))]
@@ -714,6 +749,45 @@ class Store(SettingsMixin):
         WHERE d.state='waiting' AND d.next_at<=?
         ORDER BY d.next_at,d.game_id,d.giver LIMIT 1"""
 
+    @staticmethod
+    def _claim_notice(db: sqlite3.Connection, now: int) -> Delivery | None:
+        # next_at doubles as the lease deadline. An add undone before dispatch
+        # needs no notification, and a crashed last attempt must not loop forever.
+        db.execute(f"DELETE FROM wish_notices WHERE next_at<=? AND ({_DISCARD_NOTICE})", (now,))
+        # Never overtake a pending result. Legacy draws may have no result row.
+        row = db.execute("""SELECT n.* FROM wish_notices n
+            JOIN dm_ready r ON r.user_id=n.giver
+            LEFT JOIN deliveries d ON d.game_id=n.game_id AND d.giver=n.giver
+            WHERE n.next_at<=? AND (d.state IS NULL OR d.state IN ('sent','dead'))
+            ORDER BY n.next_at,n.game_id,n.giver,n.field LIMIT 1""", (now,)).fetchone()
+        if row is None:
+            return None
+        notice = WishNotice(row["field"], bool(row["was_filled"]), bool(row["filled"]), row["revision"])
+        token = secrets.token_urlsafe(16)
+        db.execute("""UPDATE wish_notices SET token=?,next_at=?,attempt=attempt+1
+                      WHERE game_id=? AND giver=? AND field=?""",
+                   (token, now+LEASE_SECONDS, row["game_id"], row["giver"], notice.field))
+        return Delivery(row["game_id"], row["giver"], token, row["attempt"]+1, notice)
+
+    @staticmethod
+    def _finish_notice(db: sqlite3.Connection, delivery: Delivery, state: str, due: int) -> bool:
+        notice = delivery.notice
+        assert notice is not None
+        key = (delivery.game_id, delivery.user_id, notice.field, delivery.claim_token)
+        if state != "waiting":
+            done = db.execute("""DELETE FROM wish_notices
+                WHERE game_id=? AND giver=? AND field=? AND token=? AND revision=?""",
+                (*key, notice.revision))
+            if done.rowcount:
+                return True
+        # A newer edit during the send still needs a turn. Only an accepted
+        # message changes what the giver has seen; a stale token cannot finish it.
+        changed = db.execute("""UPDATE wish_notices SET token=NULL,next_at=?,
+            was_filled=CASE WHEN ?='sent' THEN ? ELSE was_filled END
+            WHERE game_id=? AND giver=? AND field=? AND token=?""",
+            (due, state, notice.filled, *key))
+        return bool(changed.rowcount)
+
     def claim_delivery(self, now: int) -> Delivery | None:
         """Atomically lease one unsent DM without exposing recipient data to the queue."""
         _identifier(now, zero=True)
@@ -725,7 +799,7 @@ class Store(SettingsMixin):
             if row is None:
                 row = db.execute(self._WAITING_DELIVERY, (now,)).fetchone()
             if row is None:
-                return None
+                return self._claim_notice(db, now)
             delivery = Delivery(row["game_id"], row["giver"], secrets.token_urlsafe(16), row["attempt"]+1)
             db.execute("""UPDATE deliveries SET state='leased',attempt=?,token=?,lease_until=?
                           WHERE game_id=? AND giver=?""",
@@ -745,6 +819,10 @@ class Store(SettingsMixin):
             state = "sent" if outcome == "sent" else "dead"
             due = 0
         with self._transaction(write=True) as db:
+            if delivery.notice is not None:
+                if outcome == "retry" and retry_at is not None:
+                    due = retry_at  # Also honor retry_after on a superseded final attempt.
+                return self._finish_notice(db, delivery, state, due)
             row = db.execute("""UPDATE deliveries SET state=?,next_at=?,lease_until=NULL,token=NULL
                                 WHERE game_id=? AND giver=? AND state='leased' AND token=? AND attempt=?""",
                              (state, due, delivery.game_id, delivery.user_id, delivery.claim_token, delivery.attempt))
