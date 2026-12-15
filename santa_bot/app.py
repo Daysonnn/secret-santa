@@ -386,7 +386,7 @@ class BotApp:
         else:
             lead = "Имена распределены" if drawn else "Ты в игре"
         return card(g.title, lead=lead, lines=tuple(lines), note=note, moments=moments,
-                    help=self.roster(uid, g.id) if owner else None,
+                    **(self.roster(uid, g.id) if owner else {}),
                     artwork="plan" if illustrated and owner and not drawn else ""), keyboard
 
     def refresh_owner_roster(self, game_id: int) -> None:
@@ -413,14 +413,13 @@ class BotApp:
             if exc.reason != "not_editable":
                 self.store.retry_owner_card_refresh(game_id, int(self.clock()) + max(30, exc.retry_after or 0))
 
-    def roster(self, uid: int, game_id: int) -> tuple[str, str]:
+    def roster(self, uid: int, game_id: int) -> dict:
         people = self.store.list_wish_statuses(game_id, uid)
-        preview = people[:8]
-        body = "\n".join(f"{'✅' if filled else '◻️'} {clean(name)[:45]}" for name, filled in preview)
-        body += "\n\n✅ Заполнено · ◻️ Пока нет"
-        if len(people) > len(preview):
-            body += f"\nЕщё {len(people) - len(preview)} · полный список в параметрах игры."
-        return f"Участники · {len(people)} · Пожелания {sum(filled for _, filled in people)}/{len(people)}", body
+        preview = tuple((clean(name)[:45], filled) for name, filled in people[:8])
+        footer = (f"Ещё {len(people) - len(preview)} · полный список в параметрах игры."
+                  if len(people) > len(preview) else "")
+        title = f"Участники · {len(people)} · Пожелания {sum(filled for _, filled in people)}/{len(people)}"
+        return {"help": (title, footer), "checklist": preview}
 
     def group_invite(self, game, host: str, *, closed: bool = False):
         title = game["title"]
@@ -583,7 +582,7 @@ class BotApp:
             return
         self.show(uid, card("Настройка игры", lead=game.title, lines=lines,
                            note="Это черновик. Приглашение появится в группе после публикации.", artwork="plan",
-                           help=self.roster(uid, game.id)),
+                           **self.roster(uid, game.id)),
                   [[button("Опубликовать приглашение", f"publish:{game.id}", style="primary")],
                    [button("Бюджет", f"budget:{game.id}"), button("Дата вручения", f"handoff:{game.id}")],
                    [button("Отменить черновик", f"delete_ask:{game.id}"), button("Мои игры", "games:0")]],
@@ -930,10 +929,9 @@ class BotApp:
                 nav.append(button("Назад", f"members:{gid}:{max(0, start - PAGE)}"))
             if start + PAGE < len(people):
                 nav.append(button("Дальше", f"members:{gid}:{start + PAGE}"))
-            names = "\n".join(f"{'✅' if filled else '◻️'} {clean(name)}" for name, filled in shown)
             self.show(uid, card("Участники",
                                 lead=f"Пожелания заполнили: {sum(filled for _, filled in people)} из {len(people)}",
-                                lines=(names,), note="✅ Заполнено · ◻️ Пока нет"),
+                                checklist=tuple((clean(name), filled) for name, filled in shown)),
                       ([nav] if nav else []) + back, edit=True)
         elif action == "confirm":
             if g.state == "drawn":
