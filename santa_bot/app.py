@@ -29,6 +29,7 @@ ERRORS = {
     "owner_only": "Это действие доступно только организатору.",
     "draft_unpublished": "Сначала опубликуй приглашение в группу.",
     "game_closed": "Набор закрыт: жеребьёвка уже состоялась.",
+    "draw_due": "Время жеребьёвки наступило. Подожди немного и открой игру снова.",
     "too_few": "Для жеребьёвки нужно хотя бы три участника.",
     "not_drawn": "Жеребьёвки ещё не было.",
     "owner_limit": "У тебя уже пять открытых игр. Закрой или удали одну, чтобы начать новую.",
@@ -1146,8 +1147,15 @@ class BotApp:
         start = min((start // EXCLUSION_PAGE) * EXCLUSION_PAGE,
                     ((max(0, len(rules) - 1)) // EXCLUSION_PAGE) * EXCLUSION_PAGE)
         visible = rules[start:start + EXCLUSION_PAGE]
-        keys = [[button(f"Убрать: {names.get(a, 'Участник')[:23]} и {names.get(b, 'Участник')[:23]}",
-                        f"exDel:{gid}:{a}:{b}:{start}")] for a, b in visible]
+        # Numbers link the short buttons to the unabridged names even when
+        # Telegram truncates long labels on a narrow phone.
+        pairs = []
+        keys = []
+        for number, (a, b) in enumerate(visible, start + 1):
+            left, right = names.get(a, "Участник"), names.get(b, "Участник")
+            pairs.append(f"{number}. {left} ↔ {right}")
+            keys.append([button(f"Убрать: №{number} · {left[:16]} и {right[:16]}",
+                                f"exDel:{gid}:{a}:{b}:{start}")])
         nav = []
         if start:
             nav.append(button("Назад", f"exclude:{gid}:{start-EXCLUSION_PAGE}"))
@@ -1158,7 +1166,8 @@ class BotApp:
         keys.append([button("Добавить исключение", f"exA:{gid}"), button("К параметрам", f"rules:{gid}")])
         self.transport.send(uid, "Исключения\n\nЭти двое не смогут вытянуть друг друга." +
                             (f" Пары {start+1}–{start+len(visible)} из {len(rules)}."
-                             if len(rules) > EXCLUSION_PAGE else ""), keys)
+                             if len(rules) > EXCLUSION_PAGE else "") +
+                            ("\n\n" + "\n".join(pairs) if pairs else ""), keys)
 
     def send_closed_exclusions(self, uid: int, gid: int) -> None:
         self.transport.send(uid, "Имена уже распределены. Исключения больше не меняются.",

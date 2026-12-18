@@ -680,13 +680,21 @@ class Store(SettingsMixin):
                     raise StoreError("roster_changed")
             return self._commit_draw(db, game_id)
 
+    @staticmethod
+    def _require_open(game: Game) -> None:
+        # Called inside the same write transaction as the change. The scheduler
+        # may not have picked up a due game yet.
+        if game.state != "open":
+            raise StoreError("game_closed")
+        if game.draw_at is not None and game.draw_at <= int(time.time()):
+            raise StoreError("draw_due")
+
     def set_draw_at(self, game_id: int, user_id: int, draw_at: int | None) -> None:
         """Set a UTC epoch deadline, or cancel with None. Never draws as a side effect."""
         with self._transaction(write=True) as db:
             game = self._game(db, game_id, user_id)
             self._owner(game, user_id)
-            if game.state != "open":
-                raise StoreError("game_closed")
+            self._require_open(game)
             if game.publication != "live":
                 raise StoreError("draft_unpublished")
             if draw_at is not None and (
@@ -833,11 +841,13 @@ class Store(SettingsMixin):
             game = self._game(db, game_id, user_id)
             if game.owner_id == user_id:
                 raise StoreError("owner_cannot_leave")
-            if game.state != "open":
-                raise StoreError("game_closed")
+            self._require_open(game)
             db.execute("DELETE FROM members WHERE game_id=? AND user_id=?", (game_id, user_id))
 
     def delete_game(self, game_id: int, user_id: int) -> None:
         with self._transaction(write=True) as db:
-            self._owner(self._game(db, game_id, user_id), user_id)
+            game = self._game(db, game_id, user_id)
+            self._owner(game, user_id)
+            if game.state == "open":
+                self._require_open(game)
             db.execute("DELETE FROM games WHERE id=?", (game_id,))

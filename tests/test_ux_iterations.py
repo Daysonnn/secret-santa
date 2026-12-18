@@ -95,6 +95,18 @@ class UXJourneyTests(unittest.TestCase):
         self.ui.press(101, "Саша", f"exclude:{gid}")
         self.assertNotIn("Добавить исключение", self.labels())
 
+    def test_similar_names_can_be_told_apart_when_removing_exclusions(self):
+        for uid in (104, 105):
+            self.store.join_game(self.game.invite_token, uid, "Александр Александрович " + str(uid))
+            self.store.set_exclusion(self.gid, 101, 101, uid)
+        self.ui.press(101, "Саша", f"exclude:{self.gid}")
+        choices = [value for label, value in self.labels().items() if label.startswith("Убрать:")]
+        self.assertEqual(len(choices), 2)
+        for uid in (104, 105):
+            self.assertIn("Александр Александрович " + str(uid), self.tg.sent[-1]["text"])
+        self.ui.press(101, "Саша", choices[1])
+        self.assertEqual(self.store.list_exclusions(self.gid, 101), [(101, 104)])
+
     def test_later_exclusion_pages_can_be_edited_directly(self):
         from itertools import combinations
         gid = self.gid

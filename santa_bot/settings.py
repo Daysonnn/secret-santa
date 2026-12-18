@@ -91,8 +91,7 @@ class SettingsMixin:
         with self._transaction(write=True) as db:
             game = self._game(db, game_id, user_id)
             self._owner(game, user_id)
-            if game.state != "open":
-                raise StoreError("game_closed")
+            self._require_open(game)
             current = self._rules(db, game_id)
             if budget is not None:
                 if isinstance(budget, str) and not budget.strip():
@@ -135,8 +134,7 @@ class SettingsMixin:
         with self._transaction(write=True) as db:
             game = self._game(db, game_id, user_id)
             self._owner(game, user_id)
-            if game.state != "open":
-                raise StoreError("game_closed")
+            self._require_open(game)
             a, b = sorted((_identifier(member_a), _identifier(member_b)))
             if a == b or type(enabled) is not bool:
                 raise StoreError("invalid_input")

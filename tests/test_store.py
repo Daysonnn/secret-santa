@@ -111,6 +111,24 @@ class StoreTests(unittest.TestCase):
         self.store.join_game(self.token, 30, "Ашот")
         self.assertEqual(run_together(lambda: self.store.draw_game(self.gid, 10)).count(True), 1)
 
+    def test_due_draw_freezes_roster_and_rules_until_worker_finishes(self):
+        self.enroll()
+        s, gid = self.store, self.gid
+        due = int(time.time()) + 600
+        s.set_draw_at(gid, 10, due)
+        with patch("santa_bot.store.time.time", return_value=due):
+            self.err("game_closed", s.join_game, self.token, 40, "Петя")
+            self.err("draw_due", s.leave_game, gid, 20)
+            self.err("draw_due", s.set_draw_at, gid, 10, None)
+            self.err("draw_due", s.set_draw_at, gid, 10, due + 60)
+            self.err("draw_due", s.set_exclusion, gid, 10, 10, 20)
+            self.err("draw_due", s.set_rules, gid, 10, budget="200")
+            self.err("draw_due", s.delete_game, gid, 10)
+            self.assertEqual(s.run_due_draws(due + 1), 1)
+            self.assertEqual(s.run_due_draws(due + 2), 0)
+            self.assertEqual(len({s.my_gift(gid, u).display_name for u in (10, 20, 30)}), 3)
+            s.delete_game(gid, 10)
+
     def test_limits_and_leave(self):
         self.err("owner_cannot_leave", self.store.leave_game, self.gid, 10)
         self.store.join_game(self.token, 20, "Лена")
